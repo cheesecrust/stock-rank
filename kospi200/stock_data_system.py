@@ -16,10 +16,17 @@ warnings.filterwarnings('ignore')
 
 # MySQL 연결 설정
 DB_CONFIG = {
+<<<<<<< HEAD
     'host': '',
     'user': '',
     'password': '',
     'database': '',
+=======
+    'host': os.getenv('DB_HOST', 'localhost'),
+    'user': os.getenv('DB_USER', 'root'),
+    'password': os.getenv('DB_PASSWORD', 'ssafy'),
+    'database': os.getenv('DB_NAME', 'survive_stock'),
+>>>>>>> 543dc2c (invest)
     'charset': 'utf8mb4'
 }
 
