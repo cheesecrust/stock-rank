@@ -17,8 +17,8 @@ warnings.filterwarnings('ignore')
 DB_CONFIG = {
     'host': os.getenv('DB_HOST', 'localhost'),
     'user': os.getenv('DB_USER', 'root'),
-    'password': os.getenv('DB_PASSWORD', '1234'),
-    'database': os.getenv('DB_NAME', 'kospi200'),
+    'password': os.getenv('DB_PASSWORD', 'ssafy'),
+    'database': os.getenv('DB_NAME', 'survive_stock'),
     'charset': 'utf8mb4'
 }
 
