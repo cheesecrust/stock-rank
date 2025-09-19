@@ -11,6 +11,7 @@ from openai import OpenAI
 from dotenv import load_dotenv
 import json
 import time
+import asyncio
 
 # 환경 변수 로드 (.env 파일 경로 명시적 지정)
 load_dotenv(dotenv_path=os.path.join(os.path.dirname(__file__), '.env'))
@@ -250,6 +251,170 @@ class SmartKeywordFilter:
             logger.error(f"AI 응답 파싱 중 오류: {e}")
             return {}
     
+    async def filter_keywords_batch(self, requests: List[Tuple[Dict[str, int], str, int]]) -> List[Tuple[Dict[str, int], List[str]]]:
+        """
+        배치로 여러 기업의 키워드를 필터링합니다.
+        
+        Args:
+            requests: [(keywords_dict, company_name, max_keywords), ...] 형태의 요청 리스트
+            
+        Returns:
+            List[Tuple[Dict[str, int], List[str]]]: [(filtered_keywords, top_keywords), ...] 형태의 결과 리스트
+        """
+        if not self.is_available():
+            logger.warning("OpenAI API를 사용할 수 없습니다. 개별 처리로 폴백합니다.")
+            return [self.filter_stock_related_keywords(req[0], req[1], req[2]) for req in requests]
+        
+        if not requests:
+            return []
+        
+        try:
+            logger.info(f"배치 키워드 필터링 시작: {len(requests)}개 요청")
+            
+            # 배치 프롬프트 생성
+            batch_prompt = self._create_batch_filtering_prompt(requests)
+            
+            # OpenAI API 호출
+            response = self.client.chat.completions.create(
+                model="gpt-3.5-turbo",
+                messages=[
+                    {"role": "system", "content": "당신은 금융 및 주식 시장 전문가입니다. 여러 기업의 뉴스 키워드들을 동시에 분석하여 각 기업별로 주가에 영향을 미칠 수 있는 키워드만을 선별하는 역할을 합니다."},
+                    {"role": "user", "content": batch_prompt}
+                ],
+                temperature=0.1,
+                max_tokens=2000
+            )
+            
+            # 응답 파싱
+            ai_response = response.choices[0].message.content.strip()
+            results = self._parse_batch_ai_response(ai_response, requests)
+            
+            logger.info(f"배치 키워드 필터링 완료: {len(requests)}개 요청 처리")
+            return results
+            
+        except Exception as e:
+            logger.error(f"배치 키워드 필터링 중 오류 발생: {e}")
+            # 오류 시 개별 처리로 폴백
+            logger.info("개별 처리로 폴백합니다.")
+            return [self.filter_stock_related_keywords(req[0], req[1], req[2]) for req in requests]
+    
+    def _create_batch_filtering_prompt(self, requests: List[Tuple[Dict[str, int], str, int]]) -> str:
+        """배치 필터링을 위한 프롬프트 생성"""
+        prompt_parts = ["다음 기업들의 뉴스 키워드를 각각 분석하여 주가에 영향을 미칠 수 있는 키워드만 선별해주세요.\n"]
+        
+        for i, (keywords_dict, company_name, max_keywords) in enumerate(requests, 1):
+            # 상위 50개 키워드만 사용 (토큰 절약)
+            sorted_keywords = sorted(keywords_dict.items(), key=lambda x: x[1], reverse=True)
+            top_keywords = [k for k, v in sorted_keywords[:50]]
+            keywords_str = ', '.join(top_keywords)
+            
+            prompt_parts.append(f"\n{i}. {company_name}:")
+            prompt_parts.append(f"키워드: {keywords_str}")
+        
+        prompt_parts.append("""
+주가 관련 키워드 선별 기준:
+✅ 포함할 키워드:
+- 재무/실적: 매출, 이익, 손실, 실적, 영업이익, 순이익, 수익성
+- 사업/투자: 투자, 계약, 신제품, 출시, 기술개발, 특허, R&D
+- 시장: 시장점유율, 경쟁, 점유율, 성장, 확장
+- 경영: 인수합병, 전략, 조직개편, 구조조정
+- 주식시장: 주식, 상장, 증자, 배당, 공시, 소송
+
+❌ 제외할 키워드:
+- 기업명 자체, 일반용어, 단순 제품명, 지역명
+
+응답 형식: 각 기업별로 번호를 매겨 선별된 키워드들을 정확히 쉼표로 구분하여 나열
+예시:
+1. 투자, 주식, 출시, 소송
+2. 실적, 계약, 개발, 시장
+""")
+        
+        return '\n'.join(prompt_parts)
+    
+    def _parse_batch_ai_response(self, ai_response: str, requests: List[Tuple[Dict[str, int], str, int]]) -> List[Tuple[Dict[str, int], List[str]]]:
+        """배치 AI 응답 파싱"""
+        results = []
+        lines = ai_response.strip().split('\n')
+        results_by_index = {}
+        
+        # 응답 파싱
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            
+            # "1. keyword1, keyword2, ..." 형태 파싱
+            if line[0].isdigit() and '.' in line:
+                parts = line.split('.', 1)
+                if len(parts) == 2:
+                    try:
+                        index = int(parts[0]) - 1  # 0-based 인덱스
+                        keywords_str = parts[1].strip()
+                        
+                        if keywords_str:
+                            selected_keywords = [k.strip() for k in keywords_str.split(',') if k.strip()]
+                            results_by_index[index] = selected_keywords
+                    except ValueError:
+                        continue
+        
+        # 각 요청에 대해 결과 처리
+        for i, (keywords_dict, company_name, max_keywords) in enumerate(requests):
+            try:
+                if i in results_by_index:
+                    selected_keywords = results_by_index[i]
+                    
+                    # 선택된 키워드와 원본 키워드 매칭
+                    filtered_keywords = self._match_selected_keywords(selected_keywords, keywords_dict)
+                    
+                    # 빈도수 순으로 정렬하여 상위 키워드 추출
+                    sorted_keywords = sorted(filtered_keywords.items(), key=lambda x: x[1], reverse=True)
+                    final_keywords = dict(sorted_keywords[:max_keywords])
+                    top_keywords = [k for k, v in sorted_keywords[:max_keywords]]
+                    
+                    results.append((final_keywords, top_keywords))
+                    logger.debug(f"배치 결과 {i+1}: {len(final_keywords)}개 키워드 필터링 완료")
+                else:
+                    # 해당 인덱스의 결과가 없는 경우 빈 결과 반환
+                    logger.warning(f"배치 결과 {i+1}: AI 응답에서 결과를 찾을 수 없음")
+                    results.append(({}, []))
+            
+            except Exception as e:
+                logger.error(f"배치 결과 {i+1} 처리 중 오류: {e}")
+                results.append(({}, []))
+        
+        return results
+    
+    def _match_selected_keywords(self, selected_keywords: List[str], original_keywords: Dict[str, int]) -> Dict[str, int]:
+        """선택된 키워드를 원본 키워드와 매칭"""
+        filtered_dict = {}
+        matched_original_keywords = set()
+        
+        for selected in selected_keywords:
+            matched = False
+            
+            # 1단계: 정확히 일치하는 키워드 찾기
+            if selected in original_keywords and selected not in matched_original_keywords:
+                filtered_dict[selected] = original_keywords[selected]
+                matched_original_keywords.add(selected)
+                matched = True
+                logger.debug(f"정확 매칭: '{selected}'")
+            
+            # 2단계: 부분 일치하는 키워드 찾기
+            if not matched:
+                for original_keyword in original_keywords:
+                    if original_keyword not in matched_original_keywords:
+                        if (selected in original_keyword or original_keyword in selected) and len(selected) >= 2:
+                            filtered_dict[original_keyword] = original_keywords[original_keyword]
+                            matched_original_keywords.add(original_keyword)
+                            matched = True
+                            logger.debug(f"부분 매칭: '{selected}' → '{original_keyword}'")
+                            break
+            
+            if not matched:
+                logger.debug(f"매칭 실패: '{selected}'")
+        
+        return filtered_dict
+
     def get_keyword_analysis(self, keywords_dict: Dict[str, int], company_name: str) -> str:
         """
         키워드에 대한 간단한 분석 제공
