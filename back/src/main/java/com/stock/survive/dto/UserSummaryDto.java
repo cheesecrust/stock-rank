@@ -8,7 +8,6 @@ import lombok.NoArgsConstructor;
 
 import java.time.format.DateTimeFormatter;
 
-// dto/UserSummaryDto.java
 @Builder
 @NoArgsConstructor
 @AllArgsConstructor
