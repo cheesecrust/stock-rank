@@ -29,33 +29,18 @@ class SparkAnalyzer:
             
             logger.info(f"🚀 PySpark 엔진으로 CSV 파일들 읽기 시작: {len(csv_files)}개 파일")
             
-            # 모든 CSV 파일 읽기 및 병합
-            dataframes = []
-            for csv_path in csv_files:
-                try:
-                    logger.info(f"파일 읽는 중: {os.path.basename(csv_path)}")
-                    temp_df = self.spark.read \
-                        .option("header", "true") \
-                        .option("inferSchema", "true") \
-                        .option("encoding", "UTF-8") \
-                        .option("multiline", "true") \
-                        .option("escape", '"') \
-                        .csv(csv_path)
-                    
-                    dataframes.append(temp_df)
-                    logger.info(f"  - 로드된 행 수: {temp_df.count()}")
-                    
-                except Exception as e:
-                    logger.warning(f"CSV 파일 읽기 실패: {csv_path}, 오류: {e}")
-                    continue
-            
-            if not dataframes:
+            # 모든 CSV 파일을 한 번에 읽기 (스케줄러가 입력을 병렬 분할)
+            if not csv_files:
                 raise FileNotFoundError("읽을 수 있는 CSV 파일이 없습니다.")
-            
-            # 모든 데이터프레임 병합
-            df = dataframes[0]
-            for temp_df in dataframes[1:]:
-                df = df.union(temp_df)
+
+            logger.info(f"입력 파일 수: {len(csv_files)} — 단일 read.csv(list)로 로드")
+            df = self.spark.read \
+                .option("header", "true") \
+                .option("inferSchema", "true") \
+                .option("encoding", "UTF-8") \
+                .option("multiline", "true") \
+                .option("escape", '"') \
+                .csv(csv_files)
             
             total_rows = df.count()
             logger.info(f"총 {len(csv_files)}개 파일에서 {total_rows}개 행 로드 완료")

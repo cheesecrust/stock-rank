@@ -9,6 +9,7 @@ from typing import Dict, List
 from collections import Counter
 import logging
 import pandas as pd
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 logger = logging.getLogger(__name__)
 
@@ -27,18 +28,38 @@ class PandasAnalyzer:
         
         all_dataframes = []
         total_loaded_rows = 0
-        
-        # 모든 CSV 파일 읽기
-        for csv_path in csv_files:
+
+        # s3a:// 경로를 pandas/s3fs 호환인 s3:// 로 변환
+        normalized_paths = []
+        for p in csv_files:
+            if p.startswith('s3a://'):
+                normalized_paths.append('s3://' + p[len('s3a://'):])
+            else:
+                normalized_paths.append(p)
+
+        # 병렬 CSV 로딩 함수
+        def load_csv(path: str):
             try:
-                logger.info(f"CSV 파일 읽는 중: {os.path.basename(csv_path)}")
-                df = pd.read_csv(csv_path, encoding='utf-8')
-                all_dataframes.append(df)
-                total_loaded_rows += len(df)
-                logger.info(f"  - 로드된 행 수: {len(df)}")
+                base = os.path.basename(path)
+                logger.info(f"CSV 파일 읽는 중: {base}")
+                df_local = pd.read_csv(path, encoding='utf-8')
+                return (path, df_local, None)
             except Exception as e:
-                logger.warning(f"CSV 파일 읽기 실패: {csv_path}, 오류: {e}")
-                continue
+                return (path, None, e)
+
+        # 병렬 처리: 스레드풀 크기는 환경변수 또는 기본 8
+        max_workers = int(os.getenv('PANDAS_CSV_MAX_WORKERS', '8'))
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = [executor.submit(load_csv, p) for p in normalized_paths]
+            for future in as_completed(futures):
+                path, df, err = future.result()
+                if err is not None:
+                    logger.warning(f"CSV 파일 읽기 실패: {path}, 오류: {err}")
+                    continue
+                if df is not None:
+                    all_dataframes.append(df)
+                    total_loaded_rows += len(df)
+                    logger.info(f"  - 로드된 행 수: {len(df)} ({os.path.basename(path)})")
         
         if not all_dataframes:
             raise FileNotFoundError("읽을 수 있는 CSV 파일이 없습니다.")

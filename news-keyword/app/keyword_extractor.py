@@ -5,6 +5,7 @@ import pandas as pd
 import re
 import glob
 import boto3
+from botocore.config import Config
 from datetime import datetime, timedelta
 from collections import Counter
 from pyspark.sql import SparkSession
@@ -29,13 +30,20 @@ class KeywordExtractor:
         self.s3_prefix = os.getenv('S3_PREFIX', 'outputs/data/')
         self.s3_region = os.getenv('AWS_DEFAULT_REGION', 'ap-northeast-2')
         
-        # S3 클라이언트 초기화
+        # S3 클라이언트 초기화 (연결 풀/재시도 튜닝)
         self.s3_client = boto3.client(
             's3',
             region_name=self.s3_region,
             aws_access_key_id=os.getenv('AWS_ACCESS_KEY_ID'),
             aws_secret_access_key=os.getenv('AWS_SECRET_ACCESS_KEY'),
-            aws_session_token=os.getenv('AWS_SESSION_TOKEN')
+            aws_session_token=os.getenv('AWS_SESSION_TOKEN'),
+            config=Config(
+                max_pool_connections=int(os.getenv('S3_MAX_POOL_CONNECTIONS', '64')),
+                retries={
+                    'max_attempts': int(os.getenv('S3_MAX_RETRY_ATTEMPTS', '5')),
+                    'mode': os.getenv('S3_RETRY_MODE', 'adaptive')
+                }
+            )
         )
         
         # 분석기 초기화
