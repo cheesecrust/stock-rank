@@ -8,6 +8,8 @@ services:
     environment:
       - PYTHONPATH=/app
       - SPARK_LOCAL_IP=0.0.0.0
+      # Pushgateway 주소 (호스트에서 9092로 포워딩됨)
+      - PUSHGATEWAY_ADDR=${PUSHGATEWAY_ADDR:-http://host.docker.internal:9092}
       # OpenAI API 키 설정 (실제 키로 변경하거나 .env 파일 사용)
       - OPENAI_API_KEY=${OPENAI_API_KEY:-your_openai_api_key_here}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}

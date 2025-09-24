@@ -8,6 +8,7 @@ import re
 from typing import Dict, List
 from collections import Counter
 import logging
+from metrics import Timer, push_gauge
 
 logger = logging.getLogger(__name__)
 
@@ -30,17 +31,20 @@ class SparkAnalyzer:
             logger.info(f"🚀 PySpark 엔진으로 CSV 파일들 읽기 시작: {len(csv_files)}개 파일")
             
             # 모든 CSV 파일 읽기 및 병합
+            read_seconds_total = 0.0
             dataframes = []
             for csv_path in csv_files:
                 try:
                     logger.info(f"파일 읽는 중: {os.path.basename(csv_path)}")
-                    temp_df = self.spark.read \
-                        .option("header", "true") \
-                        .option("inferSchema", "true") \
-                        .option("encoding", "UTF-8") \
-                        .option("multiline", "true") \
-                        .option("escape", '"') \
-                        .csv(csv_path)
+                    with Timer() as t:
+                        temp_df = self.spark.read \
+                            .option("header", "true") \
+                            .option("inferSchema", "true") \
+                            .option("encoding", "UTF-8") \
+                            .option("multiline", "true") \
+                            .option("escape", '"') \
+                            .csv(csv_path)
+                    read_seconds_total += t.elapsed
                     
                     dataframes.append(temp_df)
                     logger.info(f"  - 로드된 행 수: {temp_df.count()}")
@@ -57,6 +61,15 @@ class SparkAnalyzer:
             for temp_df in dataframes[1:]:
                 df = df.union(temp_df)
             
+            # 읽기 시간 메트릭 푸시 (스키마/메타 로딩 기준)
+            push_gauge(
+                "pyspark_s3_read_time_seconds",
+                read_seconds_total,
+                job="keyword_api",
+                labels={"engine": "spark"},
+                grouping={"task": "keyword_extract"},
+            )
+
             total_rows = df.count()
             logger.info(f"총 {len(csv_files)}개 파일에서 {total_rows}개 행 로드 완료")
             logger.info(f"컬럼명: {df.columns}")
@@ -95,6 +108,8 @@ class SparkAnalyzer:
                 daily_news_count = self.calculate_daily_news_count(filtered_df, start_date, end_date)
                 
                 # 키워드 추출 (기존 키워드 컬럼 사용)
+                with Timer() as analyze_timer:
+                    pass
                 if '키워드' in df.columns:
                     # 키워드 컬럼에서 키워드 분리 및 정리
                     keyword_rows = filtered_df.select("키워드").filter(df['키워드'].isNotNull()).collect()
@@ -121,7 +136,7 @@ class SparkAnalyzer:
                     
                     logger.info(f"🚀 PySpark 엔진으로 키워드 추출 완료: {len(keywords_dict)}개 키워드")
                     
-                    return {
+                    result = {
                         "company_name": company_name,
                         "period": f"{start_date}-{end_date}",
                         "total_news_count": total_count,
@@ -130,8 +145,16 @@ class SparkAnalyzer:
                         "top_news_articles": top_news_articles,
                         "message": f"🚀 PySpark 엔진으로 성공적으로 키워드를 추출했습니다. 총 {len(keywords_dict)}개 키워드 발견 (파일 {len(csv_files)}개 처리)"
                     }
+                    push_gauge(
+                        "pyspark_analysis_time_seconds",
+                        analyze_timer.elapsed,
+                        job="keyword_api",
+                        labels={"engine": "spark"},
+                        grouping={"task": "keyword_extract"},
+                    )
+                    return result
                 else:
-                    return {
+                    result = {
                         "company_name": company_name,
                         "period": f"{start_date}-{end_date}",
                         "total_news_count": total_count,
@@ -139,6 +162,14 @@ class SparkAnalyzer:
                         "keywords": {},
                         "message": "키워드 컬럼을 찾을 수 없습니다."
                     }
+                    push_gauge(
+                        "pyspark_analysis_time_seconds",
+                        analyze_timer.elapsed,
+                        job="keyword_api",
+                        labels={"engine": "spark"},
+                        grouping={"task": "keyword_extract"},
+                    )
+                    return result
             else:
                 raise ValueError("기관 컬럼을 찾을 수 없습니다.")
                 
