@@ -10,8 +10,6 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor
 @AllArgsConstructor
 public class TradeCardDto {
-//    private String tradeType; // "BUY" or "SELL"
     private Long price;
     private Integer volume;
-//    private Long totalPrice;
 }
